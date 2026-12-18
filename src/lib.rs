@@ -3,11 +3,13 @@
 use defmt::Format;
 use serde::{Deserialize, Serialize};
 use uom::si::{
-    f32::{Frequency, Pressure, VolumeRate},
+    f32::{Frequency, Pressure},
     frequency::hertz,
     pressure::millibar,
 };
 
+pub const ADC_COUNTS: u16 = (1 << 12) - 1; // 4096
+pub const COUNT_DISPLAY_FACTOR: u16 = ADC_COUNTS / 10;
 pub const REPORT_BYTES: usize = core::mem::size_of::<Report>();
 pub const SETPOINT_BYTES: usize = core::mem::size_of::<Setpoint>();
 pub const BAUDRATE: u32 = 115200;
@@ -50,8 +52,8 @@ pub struct MockloopSetpoint {
     pub enable: bool,
     pub systemic_resistance: f32,
     pub pulmonary_resistance: f32,
-    pub systemic_afterload_compliance: Pressure,
-    pub pulmonary_afterload_compliance: Pressure,
+    pub systemic_afterload_compliance: u16,  // Adc Counts
+    pub pulmonary_afterload_compliance: u16, // Adc Counts
 }
 
 /// Setpoint for the pneumatic heart prototype controller
@@ -62,7 +64,7 @@ pub struct HeartControllerSetpoint {
     /// Desired heart rate
     pub heart_rate: Frequency,
     /// Desired regulator pressure
-    pub pressure: Pressure,
+    pub pressure: u16, // Adc Counts
     /// Ratio of systole duration to total cardiac phase duration
     /// NOTE: usually 3/7
     pub systole_ratio: f32,
@@ -70,17 +72,18 @@ pub struct HeartControllerSetpoint {
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Measurements {
-    /// Milliseconds since boot of mcu
+    /// Microseconds since boot of mcu
     pub timestamp: u64,
-    pub heart_actual_pressure: Pressure,
-    pub systemic_compliance_actual_pressure: Pressure,
-    pub pulmonary_compliance_actual_pressure: Pressure,
-    pub systemic_flow: VolumeRate,
-    pub pulmonary_flow: VolumeRate,
-    pub systemic_preload_pressure: Pressure,
-    pub systemic_afterload_pressure: Pressure,
-    pub pulmonary_preload_pressure: Pressure,
-    pub pulmonary_afterload_pressure: Pressure,
+
+    pub heart_actual_pressure: u16,                // Adc Counts
+    pub systemic_compliance_actual_pressure: u16,  // Adc Counts
+    pub pulmonary_compliance_actual_pressure: u16, // Adc Counts
+    pub systemic_flow: u16,                        // Adc Counts
+    pub pulmonary_flow: u16,                       // Adc Counts
+    pub systemic_preload_pressure: u16,            // Adc Counts
+    pub systemic_afterload_pressure: u16,          // Adc Counts
+    pub pulmonary_preload_pressure: u16,           // Adc Counts
+    pub pulmonary_afterload_pressure: u16,         // Adc Counts
 }
 
 #[derive(PartialEq, Clone, Copy, Deserialize, Serialize, Format, Default, Debug)]
@@ -94,27 +97,24 @@ pub enum AppState {
 // Format impls from here
 impl Format for Measurements {
     fn format(&self, fmt: defmt::Formatter) {
-        use uom::si::pressure::millimeter_of_mercury;
-        use uom::si::volume_rate::liter_per_minute;
-
         defmt::write!(
             fmt,
-            "Measurement(time: {} ms - reg: {} mBar, sf: {} lpm, pf: {} lpm, spp: {} mmHg, sap: {}
-            mmHg, ppp: {} mmHg, pap: {} mmHg, scp: {}mBar, pcp: {}mBar,)",
-            self.timestamp,
-            self.heart_actual_pressure.get::<millibar>(),
-            self.systemic_flow.get::<liter_per_minute>(),
-            self.systemic_flow.get::<liter_per_minute>(),
-            self.systemic_preload_pressure
-                .get::<millimeter_of_mercury>(),
-            self.systemic_afterload_pressure
-                .get::<millimeter_of_mercury>(),
-            self.pulmonary_preload_pressure
-                .get::<millimeter_of_mercury>(),
-            self.pulmonary_afterload_pressure
-                .get::<millimeter_of_mercury>(),
-            self.systemic_compliance_actual_pressure.get::<millibar>(),
-            self.pulmonary_compliance_actual_pressure.get::<millibar>(),
+            "Measurement(\n
+            \ttime: {}ms\n
+            \tactual pressure: heart {}, pul {}, sys {}\n
+            \tflows: sf {}, pf {}\n
+            \tpressures: spp {}, sap {}, ppp {}, pap {}\n
+            )",
+            self.timestamp / 1000,
+            self.heart_actual_pressure / COUNT_DISPLAY_FACTOR,
+            self.pulmonary_compliance_actual_pressure / COUNT_DISPLAY_FACTOR,
+            self.systemic_compliance_actual_pressure / COUNT_DISPLAY_FACTOR,
+            self.systemic_flow / COUNT_DISPLAY_FACTOR,
+            self.pulmonary_flow / COUNT_DISPLAY_FACTOR,
+            self.systemic_preload_pressure / COUNT_DISPLAY_FACTOR,
+            self.systemic_afterload_pressure / COUNT_DISPLAY_FACTOR,
+            self.pulmonary_preload_pressure / COUNT_DISPLAY_FACTOR,
+            self.pulmonary_afterload_pressure / COUNT_DISPLAY_FACTOR,
         );
     }
 }
@@ -128,9 +128,9 @@ impl Format for Setpoint {
         if heart_sp.enable {
             write!(
                 fmt,
-                "(rate: hr: {}hz,  pressure: {}mbar, systole_ratio: {})",
+                "(rate: hr: {}hz,  pressure: {}%, systole_ratio: {})",
                 heart_sp.heart_rate.get::<hertz>(),
-                heart_sp.pressure.get::<millibar>(),
+                heart_sp.pressure / COUNT_DISPLAY_FACTOR,
                 heart_sp.systole_ratio,
             );
         } else {
@@ -143,11 +143,11 @@ impl Format for Setpoint {
         if loop_sp.enable {
             write!(
                 fmt,
-                "(resistance sys/pul: {}/{}, compliance sys/pul {}/{})",
+                "(resistance sys/pul: {}/{}, compliance sys {}% pul {}%)",
                 loop_sp.systemic_resistance,
                 loop_sp.pulmonary_resistance,
-                loop_sp.systemic_afterload_compliance.get::<millibar>(),
-                loop_sp.pulmonary_afterload_compliance.get::<millibar>(),
+                loop_sp.systemic_afterload_compliance / COUNT_DISPLAY_FACTOR,
+                loop_sp.pulmonary_afterload_compliance / COUNT_DISPLAY_FACTOR,
             );
         } else {
             write!(fmt, "DISABLED");
